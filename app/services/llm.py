@@ -1,7 +1,10 @@
 from functools import lru_cache
 import json
 import time
-from openai import APIStatusError, APITimeoutError, OpenAI
+
+from langfuse import observe
+from langfuse.openai import OpenAI
+from openai import APIStatusError, APITimeoutError
 
 from app.core.config import settings
 
@@ -33,6 +36,7 @@ def _call_with_retry(fn, *args, **kwargs):
 
 
 @lru_cache(maxsize=128)
+@observe(as_type="embedding", capture_output=False)
 def get_embedding(text: str) -> list[float]:
     kwargs = {
         "model": settings.embedding_model,
@@ -48,6 +52,7 @@ def get_embedding(text: str) -> list[float]:
     return embedding
 
 
+@observe()
 def chat_json(system_prompt: str, user_prompt: str) -> dict:
     kwargs = {
         "model": settings.chat_model,
@@ -65,6 +70,7 @@ def chat_json(system_prompt: str, user_prompt: str) -> dict:
     return json.loads(response.choices[0].message.content)
 
 
+@observe()
 def chat_text(system_prompt: str, user_prompt: str) -> str:
     kwargs = {
         "model": settings.chat_model,

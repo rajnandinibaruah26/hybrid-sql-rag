@@ -1,12 +1,14 @@
 import json
 import time
 from typing import Any, Literal, TypedDict
+from langfuse import propagate_attributes
 from langgraph.graph import END, START, StateGraph
 
 from app.schemas.query import RouteDecision
 from app.services.doc_retriever import search_policy_docs
 from app.services.llm import chat_json, chat_text
 from app.services.sql_agent import run_safe_sql
+from app.services.telemetry import get_langfuse_client, get_langfuse_handler
 
 
 class AgentState(TypedDict):
@@ -130,4 +132,28 @@ def run_hybrid_query(question: str) -> dict:
         "sql_error": None,
         "answer": "",
     }
-    return graph.invoke(initial_state)
+
+    client = get_langfuse_client()
+    handler = get_langfuse_handler()
+    config = {"callbacks": [handler]} if handler else {}
+
+    if client is None:
+        return graph.invoke(initial_state, config=config)
+
+    with client.start_as_current_observation(
+        as_type="span",
+        name="hybrid-sql-rag-query",
+        input={"question": question},
+    ) as root:
+        with propagate_attributes(tags=["hybrid-sql-rag"]):
+            result = graph.invoke(initial_state, config=config)
+        root.update(
+            output={
+                "route": result.get("route"),
+                "sql_query": result.get("sql_query"),
+                "sql_error": result.get("sql_error"),
+                "citation_count": len(result.get("policy_citations", [])),
+                "answer": result.get("answer"),
+            }
+        )
+        return result

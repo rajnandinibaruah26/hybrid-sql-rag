@@ -1,4 +1,5 @@
 import re
+from langfuse import observe
 import sqlglot
 from sqlglot import exp
 
@@ -41,6 +42,7 @@ def _strip_code_fences(raw_sql: str) -> str:
     return cleaned.strip()
 
 
+@observe(name="sqlglot-guard")
 def validate_and_normalize_sql(raw_sql: str, max_rows: int = 100) -> str:
     cleaned = _strip_code_fences(raw_sql)
     if not cleaned:
