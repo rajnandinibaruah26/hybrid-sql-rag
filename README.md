@@ -1,80 +1,142 @@
-# Hybrid SQL + Document Assistant (Expense & Policy Auditor)
+# Hybrid SQL + Document Assistant (v2.0)
 
-An agentic Retrieval-Augmented Generation (RAG) and Text-to-SQL backend built with **FastAPI**, **LangGraph**, **PostgreSQL + `pgvector`**, and **`sqlglot`**. It answers corporate finance questions by dynamically routing across structured expense tables, unstructured PDF policy handbooks, or both in a single workflow.
+A production-grade corporate expense assistant and automated receipt auditor built with **FastAPI**, **PostgreSQL (`pgvector`)**, **Docling**, **SQLGlot**, **Gemini**, and **Langfuse**.
+
+It routes natural-language questions across structured expense records and unstructured corporate policy PDFs, audits uploaded receipts against INR spending rules, persists audit trails in PostgreSQL, and traces every pipeline step end-to-end in Langfuse.
+
+---
+
+## Key Capabilities
+
+* **Hybrid SQL + Policy RAG (`POST /api/v1/query`):** Automatically classifies queries into `sql_only`, `doc_only`, or `hybrid` routes, validates generated SQL via **SQLGlot** read-only guardrails, and grounds answers with page-level policy citations.
+* **Structure-Aware PDF Ingestion (`POST /api/v1/ingest`):** Uses **IBM Docling** to parse corporate policy documents while preserving headings, lists, and table structure before indexing chunks into PostgreSQL.
+* **Automated Receipt Auditing (`POST /api/v1/audit-receipt` & `GET /api/v1/audits`):** Accepts `.pdf`, `.png`, `.jpg`, `.jpeg`, or `.webp` receipts, extracts structured line items and metadata with Docling + Gemini, cross-checks expenses against corporate policy limits (INR caps, role ceilings, receipt rules), flags violations, and stores audit records in `receipt_audits`.
+* **Full Observability (Langfuse):** Captures end-to-end traces, latency, and trace IDs across query routing, SQL generation, retrieval, and receipt auditing.
+
+---
 
 ## Architecture
 
-1. **Intent Router (`LangGraph`):** Classifies each query into one of three execution paths:
-   * `sql_only` — Pure aggregations, filters, and joins over `employees` and `expenses`.
-   * `doc_only` — Hybrid semantic + lexical retrieval over chunked policy PDFs stored in `pgvector`.
-   * `hybrid` — Retrieves relevant policy rules first, injects those rules into the SQL generator, executes safe SQL, and synthesizes a grounded answer with citations.
-2. **Unified Storage:** PostgreSQL 17 with `pgvector` stores both relational expense records and 1536-dimensional document embeddings in a single database.
-3. **Defense-in-Depth SQL Security:**
-   * **AST Validation (`sqlglot`):** Rejects multi-statement queries, DDL/DML writes (`DROP`, `DELETE`, `UPDATE`, `INSERT`), write-smuggling CTEs, system catalog lookups (`pg_shadow`), and dangerous functions (`pg_sleep`), while automatically enforcing row limits.
-   * **Least-Privilege Database Role:** All LLM-generated queries execute under a dedicated read-only PostgreSQL user (`readonly_ai`).
-4. **Resilience & Latency Controls:** In-memory LRU caching for repeated query embeddings and exponential backoff retries for transient `429`/`503` API errors.
+```text
+Client / Swagger UI
+        │
+        ├── POST /api/v1/query ─────────► Orchestrator (doc_only | sql_only | hybrid)
+        │                                     ├── SQL Agent + SQLGlot Guard ──► PostgreSQL (expenses)
+        │                                     └── Policy Retriever ───────────► PostgreSQL (policy_chunks)
+        │
+        ├── POST /api/v1/ingest ────────► Docling PDF Parser ─────────────────► PostgreSQL (policy_chunks)
+        │
+        ├── POST /api/v1/audit-receipt ─► Docling + Gemini Extractor
+        │                                     └── Policy Cross-Check ─────────► PostgreSQL (receipt_audits)
+        │
+        └── GET  /api/v1/audits ────────► Audit History Trail ────────────────► PostgreSQL (receipt_audits)
+                                                      │
+                                                      ▼
+                                              Langfuse Tracing
+```
+
+---
 
 ## Tech Stack
 
-* **API & Orchestration:** FastAPI, Pydantic Settings, LangGraph
-* **Database & Search:** PostgreSQL 17, `pgvector`, PyMuPDF (`pymupdf`)
-* **SQL Safety & Testing:** `sqlglot`, `pytest`
-* **LLM Client:** OpenAI-compatible SDK (supports Gemini and OpenAI models)
+| Layer | Technology |
+| :--- | :--- |
+| **API Framework** | FastAPI + Uvicorn + Pydantic |
+| **Database & Vectors** | PostgreSQL (`pgvector`) via Docker Compose |
+| **Document Parsing** | IBM Docling |
+| **LLM & Extraction** | Google Gemini API |
+| **SQL Safety** | SQLGlot (read-only AST validation) |
+| **Observability** | Langfuse |
+| **Testing** | Pytest (`evals/test_queries.py`) |
 
-## Local Setup
+---
 
-### 1. Prerequisites
-* Docker Desktop
-* Python 3.11+
-* An OpenAI or Google Gemini API key
+## Project Structure
 
-### 2. Configure Environment Variables
-Copy `.env.example` to `.env` and add your API key:
-
-```bash
-cp .env.example .env
+```text
+hybrid-sql-rag/
+├── app/
+│   ├── api/v1/
+│   │   ├── audit.py              # /api/v1/audit-receipt & /api/v1/audits
+│   │   └── query.py              # /api/v1/query & /api/v1/ingest
+│   ├── db/
+│   │   └── 002_receipt_audits.sql # Audit trail schema migration
+│   ├── schemas/
+│   │   ├── audit.py              # Receipt extraction & audit response models
+│   │   └── query.py              # Hybrid query request/response models
+│   ├── services/
+│   │   ├── ingestion.py          # Docling PDF parsing & chunk indexing
+│   │   ├── orchestrator.py       # Hybrid SQL/RAG routing & synthesis
+│   │   ├── receipt_auditor.py    # End-to-end receipt audit pipeline
+│   │   └── telemetry.py          # Langfuse tracing & clean flush
+│   └── main.py                   # FastAPI entrypoint & lifespan hooks
+├── data/
+│   ├── company_policy.pdf        # Corporate INR expense policy
+│   ├── sample_receipt.pdf        # Sample INR 22,500 hotel receipt (triggers violation)
+│   └── seed_all.py               # Database & policy seeding script
+├── evals/
+│   └── test_queries.py           # Automated query & guardrail test suite
+├── docker-compose.yml
+├── requirements.txt
+└── .env.example
 ```
 
-### 3. Start PostgreSQL (`pgvector`)
-```bash
-docker compose up -d
-```
+---
 
-### 4. Create Virtual Environment & Install Dependencies
+## Quickstart (Local Setup)
+
+### 1. Clone & Create Virtual Environment
 ```powershell
+git clone [https://github.com/rajnandinibaruah26/hybrid-sql-rag.git](https://github.com/rajnandinibaruah26/hybrid-sql-rag.git)
+cd hybrid-sql-rag
 python -m venv .venv
-.venv\Scripts\Activate.ps1
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
-### 5. Seed Sample Data & Policy PDF Embeddings
+### 2. Configure Environment Variables
+Copy `.env.example` to `.env` and fill in your API keys and PostgreSQL credentials:
 ```powershell
-python -m data.seed_all
+Copy-Item .env.example .env
 ```
 
-### 6. Run SQL Security Tests
+### 3. Start PostgreSQL & Seed Data
 ```powershell
-python -m pytest evals/test_queries.py -v
+docker compose up -d
+python data/seed_all.py
 ```
 
-### 7. Start the API Server
+Apply the receipt audit table migration (if not already applied):
+```powershell
+Get-Content app/db/002_receipt_audits.sql | docker compose exec -T postgres psql -U postgres -d expense_auditor
+```
+
+### 4. Run the API Server
 ```powershell
 uvicorn app.main:app --reload --reload-dir app
 ```
 
-Open **`http://127.0.0.1:8000/docs`** to test via Swagger UI.
+Open interactive Swagger docs at **`http://127.0.0.1:8000/docs`**.
 
-## Example Queries (`POST /api/v1/query`)
+---
 
-* **SQL-only:**
-  ```json
-  {"question": "What is the total spending per department in October 2026?"}
-  ```
-* **Document-only:**
-  ```json
-  {"question": "What is the meal spending limit for junior employees and managers?"}
-  ```
-* **Hybrid (Policy + Database):**
-  ```json
-  {"question": "List all October 2026 meal expenses that violated company policy, with employee names."}
-  ```
+## API Reference & Quick Tests
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/health` | Service health check |
+| `POST` | `/api/v1/query` | Run a SQL, policy RAG, or hybrid question |
+| `POST` | `/api/v1/ingest` | Upload and index a new policy PDF via Docling |
+| `POST` | `/api/v1/audit-receipt` | Upload a receipt PDF/image for automated policy auditing |
+| `GET` | `/api/v1/audits?limit=20` | List recent persisted receipt audits from PostgreSQL |
+
+### Try the Receipt Auditor
+1. Open **`http://127.0.0.1:8000/docs`**.
+2. Expand **`POST /api/v1/audit-receipt`** → **Try it out** → upload **`data/sample_receipt.pdf`** (a 1-night hotel receipt for `INR 22,500`, exceeding the `INR 8,000/night` junior/manager cap).
+3. Inspect the structured extraction, flagged policy violations, policy citations, and `langfuse_trace_id`.
+4. Call **`GET /api/v1/audits`** to verify persistence in PostgreSQL.
+
+### Run Automated Tests
+```powershell
+pytest evals/test_queries.py
+```
